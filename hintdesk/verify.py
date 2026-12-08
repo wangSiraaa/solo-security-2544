@@ -6,6 +6,17 @@ each library world as a *hypothesis* and keeps a world only if it reproduces the
 entire observed record: every step's wording, offered set, delivered
 content/text, status and reason.
 
+Historical ledger
+-----------------
+A material withdrawal is a *later* stock change: it may change what a future
+request draws, but it can never erase a page the desk already handed over in an
+earlier shift.  When ``replay`` is given the receipt's own delivered contents
+(``include_delivered=True``, the default), each step is replayed under the
+ledger **as that step saw it** -- the currently withheld set minus every content
+already delivered earlier on the same receipt.  A withdrawal that arrives after
+a delivery therefore cannot turn that delivery into a ``no_material`` refusal;
+a content never delivered is still judged under the current ledger.
+
 What it reports
 ---------------
 ``survivors``
@@ -72,7 +83,15 @@ class Verifier:
         self.engine = Engine(lib, material=material)
 
     # -- replay -------------------------------------------------------------
-    def replay(self, receipt: Receipt) -> ReplayReport:
+    def replay(self, receipt: Receipt, *, include_delivered: bool = True) -> ReplayReport:
+        """Replay ``receipt`` under every world as a hypothesis.
+
+        With ``include_delivered`` (default) the receipt's own already-delivered
+        contents are credited to the ledger before the step that delivered them
+        is replayed, so a later withdrawal cannot rewrite an earlier delivery.
+        Pass ``include_delivered=False`` to judge every step under the current
+        ledger alone (the strict "what could the desk draw right now" view).
+        """
         if receipt.library != self.lib.digest:
             raise ValueError("receipt belongs to a different library")
         survivors: list[tuple[str, ...]] = []
@@ -80,8 +99,11 @@ class Verifier:
         mismatched: list[tuple[dict, str]] = []
         per: list[tuple[tuple[str, ...], bool, str]] = []
 
+        delivered_so_far: set[str] = set()
+        prefix: tuple[Step, ...] = ()
         for world in self.engine.worlds():
-            ok, why = self._reproduces(world, receipt)
+            ok, why = self._reproduces(
+                world, receipt, include_delivered=include_delivered)
             answer = self.engine.answer(world)
             per.append((answer, ok, why))
             if ok:
@@ -100,13 +122,23 @@ class Verifier:
             per_hypothesis=tuple(per),
         )
 
-    def _reproduces(self, world: dict, receipt: Receipt) -> tuple[bool, str]:
+    def _reproduces(self, world: dict, receipt: Receipt, *,
+                    include_delivered: bool = True) -> tuple[bool, str]:
         prefix: tuple[Step, ...] = ()
+        # One engine per hypothesis; before each step the contents that step
+        # (per the observed record) handed over are credited back to the ledger,
+        # so a withdrawal dated after the delivery cannot rewrite the delivery.
+        # Caches stay warm because the engine instance is reused across steps.
+        engine = (self.engine.historical_copy()
+                  if include_delivered else self.engine)
         for i, observed in enumerate(receipt.transcript):
-            q = self.engine._by_text.get(observed.wording)
+            q = engine._by_text.get(observed.wording)
             if q is None:
                 return False, f"step {i}: unknown wording {observed.wording!r}"
-            emitted = self.engine._step(world, prefix, q)
+            if include_delivered:
+                for d in observed.delivered:
+                    engine.restore(d.content)
+            emitted = engine._step(world, prefix, q)
             if emitted != observed:
                 return False, self._explain(i, emitted, observed)
             prefix = prefix + (emitted,)

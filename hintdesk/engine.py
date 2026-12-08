@@ -192,6 +192,16 @@ class Engine:
     def material(self) -> frozenset:
         return frozenset(self._withheld)
 
+    def historical_copy(self, redeemed: Iterable[str] = ()) -> "Engine":
+        """An engine over the same library whose ledger honours ``redeemed``.
+
+        A page already handed over on the receipt being replayed stays
+        redeemable for that replay even if a *later* stock change withdrew it:
+        the past delivery was legal under the ledger of its own shift.  Only
+        contents still withheld after crediting the redeemed ones remain held.
+        """
+        return Engine(self.lib, material=set(self._withheld) - set(redeemed))
+
     # -- basics -------------------------------------------------------------
     def worlds(self) -> list[World]:
         return list(self._worlds)

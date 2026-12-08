@@ -17,9 +17,10 @@ hintdesk/
   station.py   serves a reader; opens/continues receipts; keeps a hand-over ledger
   verify.py    independent replay under every hypothesis; cross-path agreement
   curator.py   intake (can a library back two useful pickups?) + round runner
+  handover.py  cross-station shift service: bounded work evidence, roster, packages
   cli.py       admit / menu / round / verify
 examples/      lantern.json, chain5.json, final_asym.json, twoways.json
-tests/         51 tests (content, engine, routes, verifier, acceptance)
+tests/         71 tests (content, engine, routes, verifier, acceptance, handover)
 ```
 
 Run the tests (no third-party deps; Python 3.10+):
@@ -82,10 +83,53 @@ alone.
 
 `Verifier.replay(receipt)` holds no truth. It keeps only the worlds that
 reproduce the **entire** record (wording, offered set, delivered content + text,
-status, reason), and reports the surviving distinct answers. `replay_many`
-groups receipts by `record_signature` (what the reader can tell apart,
-independent of which question wording produced it) and asserts same-record
-receipts share survivors — the "different paths, same record" case.
+status, reason), and reports the surviving distinct answers. By default it
+replays each step under the ledger **as that step saw it**: a content the
+receipt itself already took delivery of is credited back before the step is
+replayed, so a stock withdrawal dated *after* a legal delivery cannot erase
+that delivery (`include_delivered=False` restores the strict current-ledger
+view, which still reports the recall). `replay_many` groups receipts by
+`record_signature` (what the reader can tell apart, independent of which
+question wording produced it) and asserts same-record receipts share
+survivors — the "different paths, same record" case.
+
+The inner office applies the same rule when continuing a receipt:
+`InnerOffice.history_engine(receipt)` returns a per-request engine whose
+ledger restores exactly the contents that receipt redeemed, leaving the
+office's current stock untouched. A recall therefore changes only *future*
+draws — and is recorded in the hand-over ledger as a separate stock event,
+never as a rewritten fulfilment.
+
+## Shift hand-over service
+
+`handover.py` turns the station ledger into a cross-station hand-over service:
+
+* **Bounded work evidence.** `ShiftLedger.record` turns only really fulfilled
+  requests (`spent`/`answered`) into signed `WorkEvidence`, naming the shift,
+  ticket and request and the content handed over; later `withdraw`/`restore`
+  calls are a separate, single-clock stock stream. `redeemed(ticket)` is the
+  bounded credit — only contents that ticket itself earned — and
+  `later_withdrawals(ticket)` shows which pulls arrived after its fulfilments.
+* **Entrance roster.** `Roster` tracks concurrent posts (`clock_on`), which
+  stations each post may assist (`Post.assists`), and open-case capacity
+  (`reserve`/`release`); a package to an unpermitted or full post is refused.
+* **Push and pull, same order.** `build_package` transfers a short,
+  permission-scoped `HandoverPackage` (each item's scope is the ticket's own
+  redeemed contents); `fact_for` instead queries the old station for one fact
+  on arrival through a `Terminal`. Both place the ticket as `pushed` or
+  `retained`, and `can_continue` proves the new shift really has a live,
+  drawable request — it flips if either the evidence or the receiver's
+  material region changes.
+* **Audience redaction.** `redacted_view` replaces private question stems and
+  verbatim answer pages while keeping content digest, status and scope, so a
+  same-scope hand-over item is identical no matter how the invisible text
+  changes; `snapshot_for(post)` only returns packages addressed to that post.
+* **Late-shift topology.** One `Terminal` is bundle-capable (it ingests the raw
+  hand-over record, even offline) and the other is online-only (it looks facts
+  up from the old station). `Terminal.burden()` measures lookup count,
+  cumulative wait and offline failures, so the push-vs-pull reach and terminal
+  burden are testable on the same guaranteed order, including a reader who
+  simply returns to the origin station.
 
 ## Acceptance coverage
 
@@ -98,4 +142,11 @@ receipts share survivors — the "different paths, same record" case.
   another, and is re-issued as a substitute (`final_asym`);
 * two different questions form the same reader record (`twoways`);
 * both stations can retrieve the pages they actually handed over (station
-  ledger).
+  ledger);
+* a withdrawal after a legal delivery never erases that delivery on replay or
+  blocks the receipt's continuation (`known_issues/receipt_after_withdrawal.py`);
+* a truthful substitute pickup that really supports two useful pickups is
+  admitted, not refused (`known_issues/alternate_admission.py`);
+* the shift hand-over service: bounded evidence, roster permissions/capacity,
+  redaction stability, continuation sensitivity and the two-terminal push/pull
+  topology (`test_handover`).
